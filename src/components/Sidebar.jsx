@@ -161,13 +161,16 @@ export default function Sidebar() {
 
   // Get subtitle for a chat
   const getChatSubtitle = useCallback((chat) => {
+    const count = chat.messageCount || chat.messages?.length || 0
+    if (chat.chatType === 'document') {
+      return `PDF & Images • ${count} file${count !== 1 ? 's' : ''}`
+    }
     if (chat.participants && globalUserName) {
       const others = chat.participants.filter(
         p => p && p.toLowerCase() !== globalUserName.toLowerCase()
       )
       if (others.length > 1) return others.join(', ')
     }
-    const count = chat.messageCount || chat.messages?.length || 0
     return `${count} message${count !== 1 ? 's' : ''}`
   }, [globalUserName])
 
@@ -317,7 +320,8 @@ export default function Sidebar() {
             const subtitle = getChatSubtitle(chat)
             const preview = getLastMessagePreview(chat)
             const avatarColor = getAvatarColor(displayName)
-            const isGroup = chat.participants && globalUserName &&
+            const isDocChat = chat.chatType === 'document'
+            const isGroup = !isDocChat && chat.participants && globalUserName &&
               chat.participants.filter(p => p && p.toLowerCase() !== globalUserName.toLowerCase()).length > 1
 
             return (
@@ -353,8 +357,13 @@ export default function Sidebar() {
                   }}
                 >
                   {/* Avatar */}
-                  <div className="chat-item-avatar" style={{ background: avatarColor }}>
-                    {isGroup ? (
+                  <div className="chat-item-avatar" style={{ background: isDocChat ? '#128c7e' : avatarColor }}>
+                    {isDocChat ? (
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+                        <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z" stroke="white" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                        <path d="M14 2v6h6M8 13h8M8 17h5" stroke="white" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                      </svg>
+                    ) : isGroup ? (
                       <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
                         <path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8zM23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75" stroke="white" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
                       </svg>
@@ -366,9 +375,12 @@ export default function Sidebar() {
                   {/* Text Content */}
                   <div className="chat-text">
                     <div className="chat-item-header">
-                      <span className="chat-item-name">{displayName}</span>
+                      <span className="chat-item-name">
+                        {displayName}
+                        {isDocChat && <span className="doc-chat-badge">DOCS</span>}
+                      </span>
                       <span className="chat-item-meta">
-                        {(chat.messageCount || chat.messages?.length || 0)} msgs
+                        {(chat.messageCount || chat.messages?.length || 0)} {isDocChat ? 'files' : 'msgs'}
                       </span>
                     </div>
                     <div className="chat-item-preview">
@@ -1076,6 +1088,23 @@ export default function Sidebar() {
         .merge-selected:disabled {
           opacity: 0.5;
           cursor: not-allowed;
+        }
+
+        .chat-item-name {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+        }
+        .doc-chat-badge {
+          font-size: 9px;
+          font-weight: 700;
+          letter-spacing: 0.4px;
+          padding: 1px 5px;
+          border-radius: 4px;
+          background: rgba(0, 168, 132, 0.2);
+          color: #00d2a0;
+          border: 1px solid rgba(0, 168, 132, 0.4);
+          flex-shrink: 0;
         }
 
         .merge-icon {

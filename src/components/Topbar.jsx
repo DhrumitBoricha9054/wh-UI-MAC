@@ -20,7 +20,7 @@ async function apiChangePassword(oldPassword, newPassword, token) {
 
 export default function Topbar() {
   const inputRef = useRef(null)
-  const { importFromZip, toggleSidebar, logout, goBack, globalUserName, setGlobalName, importStats, fetchChatsFromAPI, activeChatId, chats, messagesByChatId, renameChat, openDeleteByDateModal } = useChat()
+  const { importFromZip, toggleSidebar, logout, goBack, globalUserName, setGlobalName, importStats, fetchChatsFromAPI, activeChatId, chats, messagesByChatId, renameChat, openDeleteByDateModal, createDocumentChat } = useChat()
   const [showLogoutModal, setShowLogoutModal] = useState(false)
   const [isUploading, setIsUploading] = useState(false)
   const [uploadProgress, setUploadProgress] = useState(0)
@@ -38,6 +38,38 @@ export default function Topbar() {
   const [headerRenameInput, setHeaderRenameInput] = useState('')
   const [headerRenameLoading, setHeaderRenameLoading] = useState(false)
   const [headerRenameError, setHeaderRenameError] = useState('')
+
+  // Create Document Chat Modal state
+  const [showCreateDocChatModal, setShowCreateDocChatModal] = useState(false)
+  const [docChatName, setDocChatName] = useState('')
+  const [createDocLoading, setCreateDocLoading] = useState(false)
+  const [createDocError, setCreateDocError] = useState('')
+
+  const handleCreateDocumentChat = async () => {
+    const trimmed = docChatName.trim()
+    if (!trimmed) {
+      setCreateDocError('Please enter a name for the document chat')
+      return
+    }
+    setCreateDocLoading(true)
+    setCreateDocError('')
+    try {
+      await createDocumentChat(trimmed)
+      setDocChatName('')
+      setShowCreateDocChatModal(false)
+    } catch (err) {
+      if (err?.status === 401) {
+        alert('Session expired. Please log in again.')
+        localStorage.removeItem('auth_token')
+        localStorage.removeItem('auth_user')
+        window.location.reload()
+        return
+      }
+      setCreateDocError(err.message || 'Failed to create document chat')
+    } finally {
+      setCreateDocLoading(false)
+    }
+  }
 
   const handleSaveHeaderRename = async () => {
     if (!activeChatId || !headerRenameInput.trim()) return
@@ -371,6 +403,21 @@ export default function Topbar() {
             )}
           </button>
           <button
+            onClick={() => {
+              setCreateDocError('')
+              setDocChatName('')
+              setShowCreateDocChatModal(true)
+            }}
+            className="create-doc-chat-btn"
+            disabled={isUploading}
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" style={{ marginRight: '6px' }}>
+              <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M14 2v6h6M12 11v6M9 14h6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            Create Document Chat
+          </button>
+          <button
             onClick={() => setShowChangePwdModal(true)}
             className="change-pwd-btn"
             disabled={isUploading}
@@ -420,6 +467,18 @@ export default function Topbar() {
                 <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M17 8l-5-5-5 5M12 3v12" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
               {isUploading ? 'Uploading...' : 'Import ZIP'}
+            </button>
+            <button onClick={() => {
+              setCreateDocError('')
+              setDocChatName('')
+              setShowCreateDocChatModal(true)
+              setShowMobileMenu(false)
+            }}>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+                <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                <path d="M14 2v6h6M12 11v6M9 14h6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              Create Document Chat
             </button>
             <button onClick={() => { setShowChangePwdModal(true); setShowMobileMenu(false); }}>
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
@@ -584,14 +643,20 @@ export default function Topbar() {
                     )
                   })()}
 
-                  {/* Existing Chats List */}
-                  {previewData.existingChats?.filter(c => c.id !== previewData.suggestedMatch?.chatId).length > 0 && (
+                  {/* Existing Chats List (exclude document chats) */}
+                  {(() => {
+                    const docChatIds = new Set(chats.filter(c => c.chatType === 'document').map(c => c.id.toString()))
+                    const mergeableChats = (previewData.existingChats || []).filter(
+                      c => c.id !== previewData.suggestedMatch?.chatId &&
+                        c.chat_type !== 'document' &&
+                        !docChatIds.has(String(c.id))
+                    )
+                    if (mergeableChats.length === 0) return null
+                    return (
                     <div className="preview-existing-section">
                       <div className="preview-existing-label">Or merge into another chat:</div>
                       <div className="preview-existing-list">
-                        {previewData.existingChats
-                          .filter(c => c.id !== previewData.suggestedMatch?.chatId)
-                          .map(chat => (
+                        {mergeableChats.map(chat => (
                             <label
                               key={chat.id}
                               className={`preview-target-card ${selectedTarget === chat.id ? 'selected' : ''}`}
@@ -618,7 +683,8 @@ export default function Topbar() {
                           ))}
                       </div>
                     </div>
-                  )}
+                    )
+                  })()}
 
                   {/* Create New Chat Option */}
                   <label
@@ -771,6 +837,118 @@ export default function Topbar() {
             <h4>ZIP Import Result</h4>
             <pre style={{ fontSize: 13, margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{JSON.stringify(zipResponse, null, 2)}</pre>
             <button className="zip-response-ok" onClick={() => setZipResponse(null)}>OK</button>
+          </div>
+        </div>
+      )}
+
+      {/* Create Document Chat Modal */}
+      {showCreateDocChatModal && (
+        <div
+          className="doc-modal-overlay"
+          onClick={() => !createDocLoading && setShowCreateDocChatModal(false)}
+        >
+          <div className="doc-modal" role="dialog" aria-modal="true" aria-labelledby="doc-modal-title" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              className="doc-modal-close"
+              onClick={() => !createDocLoading && setShowCreateDocChatModal(false)}
+              aria-label="Close"
+              disabled={createDocLoading}
+            >
+              ✕
+            </button>
+
+            <div className="doc-modal-header">
+              <div className="doc-modal-icon-wrap">
+                <svg width="26" height="26" viewBox="0 0 24 24" fill="none">
+                  <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z" stroke="#00d4aa" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                  <path d="M14 2v6h6M12 11v6M9 14h6" stroke="#00d4aa" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </div>
+              <h2 id="doc-modal-title" className="doc-modal-title">Create Document Chat</h2>
+              <p className="doc-modal-subtitle">
+                A dedicated space for storing PDFs and images — regular chat messages and other file types are blocked.
+              </p>
+            </div>
+
+            <div className="doc-modal-body">
+              <label htmlFor="docChatNameInput" className="doc-modal-label">
+                Chat Name
+              </label>
+              <input
+                id="docChatNameInput"
+                type="text"
+                className="doc-modal-input"
+                placeholder="e.g. Invoices, ID Proofs, Receipts..."
+                value={docChatName}
+                onChange={(e) => {
+                  setDocChatName(e.target.value)
+                  if (createDocError) setCreateDocError('')
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleCreateDocumentChat()
+                  if (e.key === 'Escape' && !createDocLoading) setShowCreateDocChatModal(false)
+                }}
+                disabled={createDocLoading}
+                autoFocus
+                maxLength={100}
+              />
+
+              <div className="doc-modal-formats">
+                <span className="doc-format-label">Allowed formats:</span>
+                <div className="doc-format-chips">
+                  <span className="doc-chip pdf">PDF</span>
+                  <span className="doc-chip">JPG</span>
+                  <span className="doc-chip">PNG</span>
+                  <span className="doc-chip">WEBP</span>
+                  <span className="doc-chip">GIF</span>
+                  <span className="doc-chip">SVG</span>
+                  <span className="doc-chip">HEIC</span>
+                  <span className="doc-chip">+ All Images</span>
+                </div>
+              </div>
+
+              {createDocError && (
+                <div className="doc-modal-error" role="alert">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" style={{ flexShrink: 0 }}>
+                    <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="2" />
+                    <path d="M12 8v4M12 16h.01" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+                  </svg>
+                  <span>{createDocError}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="doc-modal-actions">
+              <button
+                type="button"
+                className="doc-modal-cancel"
+                onClick={() => setShowCreateDocChatModal(false)}
+                disabled={createDocLoading}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="doc-modal-submit"
+                onClick={handleCreateDocumentChat}
+                disabled={createDocLoading || !docChatName.trim()}
+              >
+                {createDocLoading ? (
+                  <>
+                    <span className="spinner"></span>
+                    Creating...
+                  </>
+                ) : (
+                  <>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+                      <path d="M12 5v14M5 12h14" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+                    </svg>
+                    Create Document Chat
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -956,6 +1134,236 @@ export default function Topbar() {
           border-color: #00b894;
         }
         
+        /* Create Document Chat Modal (Dark Theme) */
+        .doc-modal-overlay {
+          position: fixed;
+          inset: 0;
+          background: rgba(5, 11, 15, 0.72);
+          backdrop-filter: blur(6px);
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          padding: 16px;
+          z-index: 1100;
+          animation: docFadeIn 0.18s ease;
+        }
+        .doc-modal {
+          position: relative;
+          width: 100%;
+          max-width: 440px;
+          background: linear-gradient(180deg, #1a262d 0%, #111b21 100%);
+          border: 1px solid rgba(134, 150, 160, 0.22);
+          border-radius: 18px;
+          padding: 28px 24px 24px;
+          box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+          color: #e9edef;
+          animation: docPopIn 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        .doc-modal-close {
+          position: absolute;
+          top: 14px;
+          right: 14px;
+          width: 32px;
+          height: 32px;
+          border-radius: 999px;
+          border: 1px solid transparent;
+          background: rgba(255, 255, 255, 0.05);
+          color: #8696a0;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          font-size: 14px;
+          cursor: pointer;
+          padding: 0;
+          transition: all 0.15s ease;
+        }
+        .doc-modal-close:hover:not(:disabled) {
+          background: rgba(255, 255, 255, 0.12);
+          color: #e9edef;
+        }
+        .doc-modal-header {
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          text-align: center;
+          margin-bottom: 22px;
+        }
+        .doc-modal-icon-wrap {
+          width: 56px;
+          height: 56px;
+          border-radius: 16px;
+          background: rgba(0, 168, 132, 0.14);
+          border: 1px solid rgba(0, 212, 170, 0.3);
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          margin-bottom: 14px;
+        }
+        .doc-modal-title {
+          margin: 0;
+          font-size: 1.35rem;
+          font-weight: 700;
+          color: #e9edef;
+          letter-spacing: -0.2px;
+        }
+        .doc-modal-subtitle {
+          margin: 8px 0 0;
+          font-size: 0.875rem;
+          line-height: 1.5;
+          color: #8696a0;
+          max-width: 360px;
+        }
+        .doc-modal-body {
+          display: flex;
+          flex-direction: column;
+          gap: 14px;
+          margin-bottom: 22px;
+        }
+        .doc-modal-label {
+          font-size: 0.78rem;
+          font-weight: 600;
+          text-transform: uppercase;
+          letter-spacing: 0.6px;
+          color: #9bb0ba;
+          margin-bottom: -8px;
+        }
+        .doc-modal-input {
+          width: 100%;
+          padding: 13px 14px;
+          border-radius: 10px;
+          border: 1px solid rgba(134, 150, 160, 0.28);
+          background: #0b141a;
+          color: #e9edef;
+          font-size: 0.96rem;
+          outline: none;
+          box-sizing: border-box;
+          transition: border-color 0.18s ease, box-shadow 0.18s ease;
+        }
+        .doc-modal-input::placeholder {
+          color: #667781;
+        }
+        .doc-modal-input:focus {
+          border-color: #00a884;
+          box-shadow: 0 0 0 3px rgba(0, 168, 132, 0.22);
+        }
+        .doc-modal-input:disabled {
+          opacity: 0.6;
+        }
+        .doc-modal-formats {
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+          padding: 11px 12px;
+          border-radius: 10px;
+          background: rgba(11, 20, 26, 0.65);
+          border: 1px solid rgba(134, 150, 160, 0.14);
+        }
+        .doc-format-label {
+          font-size: 0.75rem;
+          color: #8696a0;
+          font-weight: 500;
+        }
+        .doc-format-chips {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 6px;
+        }
+        .doc-chip {
+          font-size: 0.7rem;
+          font-weight: 600;
+          letter-spacing: 0.3px;
+          padding: 3px 8px;
+          border-radius: 999px;
+          background: rgba(0, 168, 132, 0.12);
+          color: #5eead4;
+          border: 1px solid rgba(0, 168, 132, 0.26);
+        }
+        .doc-chip.pdf {
+          background: rgba(239, 68, 68, 0.14);
+          color: #fca5a5;
+          border-color: rgba(239, 68, 68, 0.3);
+        }
+        .doc-modal-error {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          padding: 10px 12px;
+          border-radius: 8px;
+          background: rgba(231, 76, 60, 0.14);
+          border: 1px solid rgba(231, 76, 60, 0.38);
+          color: #ff9b92;
+          font-size: 0.85rem;
+        }
+        .doc-modal-actions {
+          display: flex;
+          gap: 10px;
+        }
+        .doc-modal-cancel {
+          flex: 0.85;
+          padding: 12px 16px;
+          border-radius: 10px;
+          border: 1px solid rgba(134, 150, 160, 0.25);
+          background: rgba(255, 255, 255, 0.04);
+          color: #cfd8dc;
+          font-size: 0.92rem;
+          font-weight: 600;
+          cursor: pointer;
+          transition: all 0.15s ease;
+        }
+        .doc-modal-cancel:hover:not(:disabled) {
+          background: rgba(255, 255, 255, 0.1);
+          color: #fff;
+        }
+        .doc-modal-submit {
+          flex: 1.4;
+          padding: 12px 16px;
+          border-radius: 10px;
+          border: none;
+          background: linear-gradient(135deg, #00a884 0%, #008f70 100%);
+          color: #ffffff;
+          font-size: 0.92rem;
+          font-weight: 600;
+          cursor: pointer;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 8px;
+          transition: all 0.15s ease;
+          box-shadow: 0 4px 14px rgba(0, 168, 132, 0.28);
+        }
+        .doc-modal-submit:hover:not(:disabled) {
+          filter: brightness(1.08);
+          transform: translateY(-1px);
+        }
+        .doc-modal-submit:disabled {
+          opacity: 0.5;
+          cursor: not-allowed;
+          transform: none;
+          box-shadow: none;
+        }
+        @keyframes docFadeIn {
+          from { opacity: 0; }
+          to { opacity: 1; }
+        }
+        @keyframes docPopIn {
+          from { opacity: 0; transform: scale(0.94) translateY(8px); }
+          to { opacity: 1; transform: scale(1) translateY(0); }
+        }
+
+        /* Create Document Chat button in topbar */
+        .create-doc-chat-btn {
+          background: #1f3530 !important;
+          border: 1px solid #00a884 !important;
+          color: #e9edef !important;
+          display: inline-flex;
+          align-items: center;
+          white-space: nowrap;
+        }
+        .create-doc-chat-btn:hover:not(:disabled) {
+          background: #00a884 !important;
+          color: #ffffff !important;
+        }
+
         .logout-btn {
           background: #ff4d4d !important;
           color: white;

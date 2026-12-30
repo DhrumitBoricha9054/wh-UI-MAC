@@ -1,7 +1,61 @@
 import { createContext, useCallback, useContext, useMemo, useState, useEffect } from 'react'
 import JSZip from 'jszip'
 import { parseWhatsAppText, inferMediaType } from '../lib/whatsappParser'
-import { apiGetChats, apiGetMessages, getApiBase, apiDeleteAllChats, apiDeleteSelectedChats, apiDeleteChat, apiMergeChats, apiRenameChat, apiDeleteMessagesByDate, apiDeleteMessage } from '../lib/api'
+import { apiGetChats, apiGetMessages, getApiBase, apiDeleteAllChats, apiDeleteSelectedChats, apiDeleteChat, apiMergeChats, apiRenameChat, apiDeleteMessagesByDate, apiDeleteMessage, apiCreateDocumentChat, apiUploadDocuments } from '../lib/api'
+
+const IMAGE_EXTENSIONS = new Set([
+  'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg',
+  'heic', 'heif', 'avif', 'tiff', 'tif', 'ico', 'jfif',
+  'pjpeg', 'pjp', 'apng'
+])
+
+function encodeMediaPath(rawPath) {
+  const withSlash = rawPath.startsWith('/') ? rawPath : `/uploads/${rawPath}`
+  return withSlash
+    .split('/')
+    .map((seg, i) => (i === 0 ? seg : encodeURIComponent(decodeURIComponentSafe(seg))))
+    .join('/')
+}
+
+function decodeURIComponentSafe(s) {
+  try { return decodeURIComponent(s) } catch { return s }
+}
+
+function transformApiMessage(msg) {
+  let media = null
+  if (msg.media_path) {
+    const fileName = msg.media_path.split('/').pop()
+    const fileExtension = fileName.includes('.') ? fileName.split('.').pop().toLowerCase() : ''
+
+    let mediaType = 'file'
+    if (msg.type === 'image' || IMAGE_EXTENSIONS.has(fileExtension)) {
+      mediaType = 'image'
+    } else if (msg.type === 'video' || ['mp4', 'webm', 'mov', 'm4v'].includes(fileExtension)) {
+      mediaType = 'video'
+    } else if (msg.type === 'audio' || ['mp3', 'wav', 'ogg', 'm4a'].includes(fileExtension)) {
+      mediaType = 'audio'
+    } else if (msg.type === 'pdf' || fileExtension === 'pdf') {
+      mediaType = 'pdf'
+    }
+
+    const base = getApiBase().replace('/api', '')
+    const mediaUrlPath = encodeMediaPath(msg.media_path)
+    media = {
+      type: mediaType,
+      name: fileName,
+      url: `${base}${mediaUrlPath}`
+    }
+  }
+
+  return {
+    id: msg.id.toString(),
+    author: msg.author,
+    content: msg.content,
+    timestamp: msg.timestamp,
+    type: msg.type || 'text',
+    media
+  }
+}
 
 const ChatContext = createContext(null)
 
@@ -41,6 +95,7 @@ export function ChatProvider({ children }) {
       const transformedChats = apiChats.map(chat => ({
         id: chat.id.toString(),
         name: chat.name,
+        chatType: chat.chat_type || 'whatsapp',
         participants: chat.participants || [],
         messageCount: chat.messageCount || 0,
         created_at: chat.created_at,
@@ -72,42 +127,7 @@ export function ChatProvider({ children }) {
       const { items: messages } = result || {}
 
       // Transform API messages to match our local format
-      const transformedMessages = (messages || []).map(msg => {
-        let media = null
-        if (msg.media_path) {
-          const fileName = msg.media_path.split('/').pop()
-          const fileExtension = fileName.split('.').pop().toLowerCase()
-
-          // Determine media type from file extension
-          let mediaType = 'file'
-          if (['jpg', 'jpeg', 'png', 'gif', 'webp'].includes(fileExtension)) {
-            mediaType = 'image'
-          } else if (['mp4', 'webm', 'mov', 'm4v'].includes(fileExtension)) {
-            mediaType = 'video'
-          } else if (['mp3', 'wav', 'ogg', 'm4a'].includes(fileExtension)) {
-            mediaType = 'audio'
-          } else if (fileExtension === 'pdf') {
-            mediaType = 'pdf'
-          }
-
-          const base = getApiBase().replace('/api', '')
-          const path = msg.media_path.startsWith('/') ? msg.media_path : `/uploads/${msg.media_path}`
-          media = {
-            type: mediaType,
-            name: fileName,
-            url: `${base}${path}`
-          }
-        }
-
-        return {
-          id: msg.id.toString(),
-          author: msg.author,
-          content: msg.content,
-          timestamp: msg.timestamp,
-          type: msg.type || 'text',
-          media
-        }
-      })
+      const transformedMessages = (messages || []).map(transformApiMessage)
 
       setMessagesByChatId(prev => ({
         ...prev,
@@ -654,6 +674,49 @@ export function ChatProvider({ children }) {
     return res
   }, [fetchMessagesForChat])
 
+  // Create a new document chat (PDF & images only)
+  const createDocumentChat = useCallback(async (name) => {
+    const token = localStorage.getItem('auth_token')
+    if (!token) throw new Error('Please log in to create a document chat')
+
+    const created = await apiCreateDocumentChat(name, token)
+    const newChat = {
+      id: created.id.toString(),
+      name: created.name,
+      chatType: created.chat_type || 'document',
+      participants: created.participants || [],
+      messageCount: 0,
+      created_at: created.created_at,
+      messages: []
+    }
+    setChats(prev => [newChat, ...prev])
+    setMessagesByChatId(prev => ({ ...prev, [newChat.id]: [] }))
+    setActiveChatId(newChat.id)
+    return newChat
+  }, [])
+
+  // Upload PDF/image files into a document chat (with live progress callback)
+  const uploadDocumentsToChat = useCallback(async (chatId, files, caption = '', onProgress) => {
+    const token = localStorage.getItem('auth_token')
+    if (!token) throw new Error('Please log in to upload files')
+
+    const res = await apiUploadDocuments(chatId, files, caption, token, onProgress)
+    const newMsgs = (res.items || []).map(transformApiMessage)
+
+    if (newMsgs.length > 0) {
+      setMessagesByChatId(prev => ({
+        ...prev,
+        [chatId]: [...(prev[chatId] || []), ...newMsgs]
+      }))
+      setChats(prev => prev.map(c => (
+        c.id === chatId.toString()
+          ? { ...c, messageCount: (c.messageCount || 0) + newMsgs.length }
+          : c
+      )))
+    }
+    return newMsgs
+  }, [])
+
   const value = useMemo(() => ({
     chats,
     setChats,
@@ -690,7 +753,9 @@ export function ChatProvider({ children }) {
     showDeleteByDateModal,
     openDeleteByDateModal,
     closeDeleteByDateModal,
-  }), [chats, activeChatId, setActiveChatIdWithMessages, importFromZip, isSidebarOpen, toggleSidebar, closeSidebar, globalUserName, setGlobalName, myNameByChatId, setMyName, viewer, openMedia, closeMedia, stepMedia, importStats, deleteChat, deleteMultipleChats, clearAllChats, fetchChatsFromAPI, isLoadingChats, fetchMessagesForChat, isLoadingMessages, messagesByChatId, loadMoreMessages, goBack, logout, mergeChats, renameChat, deleteMessagesByDate, deleteMessage, showDeleteByDateModal, openDeleteByDateModal, closeDeleteByDateModal])
+    createDocumentChat,
+    uploadDocumentsToChat,
+  }), [chats, activeChatId, setActiveChatIdWithMessages, importFromZip, isSidebarOpen, toggleSidebar, closeSidebar, globalUserName, setGlobalName, myNameByChatId, setMyName, viewer, openMedia, closeMedia, stepMedia, importStats, deleteChat, deleteMultipleChats, clearAllChats, fetchChatsFromAPI, isLoadingChats, fetchMessagesForChat, isLoadingMessages, messagesByChatId, loadMoreMessages, goBack, logout, mergeChats, renameChat, deleteMessagesByDate, deleteMessage, showDeleteByDateModal, openDeleteByDateModal, closeDeleteByDateModal, createDocumentChat, uploadDocumentsToChat])
 
   return <ChatContext.Provider value={value}>{children}</ChatContext.Provider>
 }

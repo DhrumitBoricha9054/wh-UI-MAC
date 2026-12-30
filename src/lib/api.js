@@ -293,3 +293,83 @@ export async function apiRenameChat(id, name, token) {
   }
   return data
 }
+
+export async function apiCreateDocumentChat(name, token) {
+  if (!name || !name.trim()) throw new Error('Chat name is required')
+
+  const res = await fetch(`${getApiBase()}/chats`, {
+    method: 'POST',
+    headers: {
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({ name: name.trim(), chat_type: 'document' })
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    const message = data?.error || 'Failed to create document chat'
+    const err = new Error(message)
+    err.status = res.status
+    throw err
+  }
+  return data
+}
+
+export function apiUploadDocuments(chatId, files, caption, token, onProgress) {
+  if (!chatId) return Promise.reject(new Error('chat id required'))
+  if (!files || files.length === 0) {
+    return Promise.reject(new Error('Please select at least one PDF or image file'))
+  }
+
+  const form = new FormData()
+  for (const file of files) {
+    form.append('files', file)
+  }
+  if (caption && caption.trim()) {
+    form.append('caption', caption.trim())
+  }
+
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('POST', `${getApiBase()}/chats/${chatId}/documents`, true)
+    if (token) {
+      xhr.setRequestHeader('Authorization', `Bearer ${token}`)
+    }
+
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && typeof onProgress === 'function') {
+        const percent = Math.min(100, Math.round((event.loaded / event.total) * 100))
+        onProgress({ loaded: event.loaded, total: event.total, percent })
+      }
+    }
+
+    xhr.onload = () => {
+      let data = {}
+      try {
+        data = JSON.parse(xhr.responseText || '{}')
+      } catch {
+        data = {}
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(data)
+        return
+      }
+      const fallback = xhr.status === 413
+        ? 'File is too large for the server limit.'
+        : 'Failed to upload documents'
+      const err = new Error(data?.error || fallback)
+      err.status = xhr.status
+      reject(err)
+    }
+
+    xhr.onerror = () => {
+      reject(new Error('Network error while uploading. Please check that the server is running.'))
+    }
+
+    xhr.onabort = () => {
+      reject(new Error('Upload was cancelled.'))
+    }
+
+    xhr.send(form)
+  })
+}

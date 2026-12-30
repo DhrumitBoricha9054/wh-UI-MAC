@@ -28,6 +28,9 @@ export default function MediaViewer() {
 
   if (!viewer.open || !current) return null
 
+  const isPdf = current.item.type === 'pdf'
+  const pdfSrc = isPdf ? `${current.item.url}#toolbar=1&navpanes=0&view=FitH` : current.item.url
+
   return (
     <div
       className="media-viewer-overlay"
@@ -40,7 +43,7 @@ export default function MediaViewer() {
         if (e.key === 'ArrowLeft') { e.preventDefault(); stepMedia(-1) }
       }}
     >
-      <div className="media-viewer" onClick={(e) => e.stopPropagation()}>
+      <div className={`media-viewer ${isPdf ? 'pdf-mode' : ''}`} onClick={(e) => e.stopPropagation()}>
         {current.item.type === 'image' && (
           <img src={current.item.url} alt={current.item.name || 'image'} />
         )}
@@ -50,10 +53,46 @@ export default function MediaViewer() {
         {current.item.type === 'audio' && (
           <audio src={current.item.url} controls autoPlay />
         )}
-        {current.item.type === 'pdf' && (
-          <div style={{ width: '80vw', height: '80vh', display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <iframe src={current.item.url} title={current.item.name || 'document.pdf'} style={{ width: '100%', height: '100%', background: '#fff', borderRadius: 8 }} />
-            <a href={current.item.url} download={current.item.name || 'document.pdf'} style={{ color: '#53bdeb', alignSelf: 'flex-end' }}>Download PDF</a>
+        {isPdf && (
+          <div className="pdf-modal-shell">
+            <div className="pdf-modal-toolbar">
+              <div className="pdf-modal-title-wrap">
+                <span className="pdf-modal-badge">PDF</span>
+                <span className="pdf-modal-filename" title={current.item.name || 'document.pdf'}>
+                  {current.item.name || 'document.pdf'}
+                </span>
+              </div>
+              <div className="pdf-modal-toolbar-actions">
+                <a
+                  href={current.item.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="pdf-toolbar-btn"
+                >
+                  Open in Tab
+                </a>
+                <a
+                  href={current.item.url}
+                  download={current.item.name || 'document.pdf'}
+                  className="pdf-toolbar-btn primary"
+                >
+                  Download PDF
+                </a>
+                <button
+                  type="button"
+                  className="pdf-toolbar-close"
+                  onClick={closeMedia}
+                  aria-label="Close"
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+            <iframe
+              src={pdfSrc}
+              title={current.item.name || 'document.pdf'}
+              className="pdf-modal-iframe"
+            />
           </div>
         )}
       </div>
@@ -62,9 +101,11 @@ export default function MediaViewer() {
         <div className="counter">{current.index + 1} / {current.count}</div>
         <button onClick={(e) => { e.stopPropagation(); stepMedia(1) }} aria-label="Next">›</button>
       </div>
-      <button className="media-viewer-close" onClick={closeMedia} aria-label="Close">
-        ✕
-      </button>
+      {!isPdf && (
+        <button className="media-viewer-close" onClick={closeMedia} aria-label="Close">
+          ✕
+        </button>
+      )}
     </div>
   )
 }

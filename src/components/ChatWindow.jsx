@@ -7,12 +7,31 @@ import pdfjsWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 
 GlobalWorkerOptions.workerSrc = pdfjsWorker
 
+const MAX_DOC_SIZE_MB = 150
+const MAX_DOC_SIZE_BYTES = MAX_DOC_SIZE_MB * 1024 * 1024
+const DOC_ACCEPT = 'application/pdf,image/*,.pdf,.jpg,.jpeg,.png,.gif,.webp,.bmp,.svg,.heic,.heif,.avif,.tiff,.tif,.ico,.jfif,.pjpeg,.pjp,.apng'
+const ALLOWED_DOC_EXT_RE = /\.(pdf|jpe?g|png|gif|webp|bmp|svg|heic|heif|avif|tiff?|ico|jfif|pjpeg|pjp|apng)$/i
+
+function formatFileSize(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function isAllowedDocumentFile(file) {
+  if (!file) return false
+  const mime = (file.type || '').toLowerCase()
+  if (mime === 'application/pdf' || mime.startsWith('image/')) return true
+  return ALLOWED_DOC_EXT_RE.test(file.name || '')
+}
+
 /* ── Memoized message bubble ── */
-const MessageBubble = memo(function MessageBubble({ message, meName, isHighlighted }) {
+const MessageBubble = memo(function MessageBubble({ message, meName, isHighlighted, isDocChat }) {
   const isMe = useMemo(() => {
+    if (isDocChat) return true
     if (!meName) return message.author === 'You'
     return message.author.trim().toLowerCase() === meName.trim().toLowerCase()
-  }, [message.author, meName])
+  }, [message.author, meName, isDocChat])
 
   // Format timestamp to show only hour:min am/pm
   const formatTime = (ts) => {
@@ -146,14 +165,22 @@ const ChatItemContent = forwardRef(function ChatItemContent(props, ref) {
 
 /* ── Main Chat Window ── */
 export default function ChatWindow() {
-  const { chats, activeChatId, globalUserName, messagesByChatId, isLoadingMessages, openDeleteByDateModal } = useChat()
+  const { chats, activeChatId, globalUserName, messagesByChatId, isLoadingMessages, openDeleteByDateModal, uploadDocumentsToChat } = useChat()
   const activeChat = chats.find((c) => c.id === activeChatId)
+  const isDocChat = activeChat?.chatType === 'document'
   const [messageSearchQuery, setMessageSearchQuery] = useState('')
   const [currentMessageIndex, setCurrentMessageIndex] = useState(-1)
   const [isSearchOpen, setIsSearchOpen] = useState(false)
   const [floatingDate, setFloatingDate] = useState(null)
   const [showFloatingDate, setShowFloatingDate] = useState(false)
   const [highlightedMessageId, setHighlightedMessageId] = useState(null)
+  const [docCaption, setDocCaption] = useState('')
+  const [isUploadingDocs, setIsUploadingDocs] = useState(false)
+  const [docUploadProgress, setDocUploadProgress] = useState(null) // { loaded, total, percent }
+  const [docUploadError, setDocUploadError] = useState('')
+  const [docUploadSuccess, setDocUploadSuccess] = useState('')
+  const [isDraggingDocs, setIsDraggingDocs] = useState(false)
+  const docFileInputRef = useRef(null)
   const virtuosoRef = useRef(null)
   const floatingDateTimeoutRef = useRef(null)
 
@@ -306,7 +333,77 @@ export default function ChatWindow() {
     setCurrentMessageIndex(-1)
     setIsSearchOpen(false)
     setHighlightedMessageId(null)
+    setDocCaption('')
+    setDocUploadProgress(null)
+    setDocUploadError('')
+    setDocUploadSuccess('')
+    setIsDraggingDocs(false)
   }, [activeChatId])
+
+  const handleDocumentFiles = useCallback(async (fileList) => {
+    if (!activeChatId || !isDocChat) return
+    const files = Array.from(fileList || [])
+    if (files.length === 0) return
+
+    setDocUploadError('')
+    setDocUploadSuccess('')
+
+    const invalid = files.filter((f) => !isAllowedDocumentFile(f))
+    if (invalid.length > 0) {
+      const names = invalid.map((f) => f.name).join(', ')
+      setDocUploadError(`Only PDF and image files are allowed. Rejected: ${names}`)
+      return
+    }
+
+    const oversized = files.filter((f) => f.size > MAX_DOC_SIZE_BYTES)
+    if (oversized.length > 0) {
+      const names = oversized.map((f) => `${f.name} (${formatFileSize(f.size)})`).join(', ')
+      setDocUploadError(`Max file size is ${MAX_DOC_SIZE_MB} MB per file. Too large: ${names}`)
+      return
+    }
+
+    setIsUploadingDocs(true)
+    setDocUploadProgress({ loaded: 0, total: files.reduce((s, f) => s + f.size, 0), percent: 0 })
+    try {
+      const uploaded = await uploadDocumentsToChat(
+        activeChatId,
+        files,
+        docCaption,
+        (progress) => setDocUploadProgress(progress)
+      )
+      setDocCaption('')
+      setDocUploadSuccess(`Uploaded ${uploaded.length} file${uploaded.length !== 1 ? 's' : ''}`)
+      // Scroll to the bottom so the newly uploaded PDF/image is immediately visible
+      setTimeout(() => {
+        if (virtuosoRef.current) {
+          virtuosoRef.current.scrollToIndex({ index: 'LAST', align: 'end', behavior: 'smooth' })
+        }
+      }, 120)
+      setTimeout(() => setDocUploadSuccess(''), 3500)
+    } catch (err) {
+      if (err?.status === 401) {
+        alert('Session expired. Please log in again.')
+        localStorage.removeItem('auth_token')
+        localStorage.removeItem('auth_user')
+        window.location.reload()
+        return
+      }
+      setDocUploadError(err.message || 'Failed to upload files')
+    } finally {
+      setIsUploadingDocs(false)
+      setDocUploadProgress(null)
+    }
+  }, [activeChatId, isDocChat, docCaption, uploadDocumentsToChat])
+
+  const handleDocDrop = useCallback((e) => {
+    if (!isDocChat) return
+    e.preventDefault()
+    e.stopPropagation()
+    setIsDraggingDocs(false)
+    if (e.dataTransfer?.files?.length) {
+      handleDocumentFiles(e.dataTransfer.files)
+    }
+  }, [isDocChat, handleDocumentFiles])
 
   // Render each item in the virtuoso list
   const itemContent = useCallback((index, item) => {
@@ -322,9 +419,10 @@ export default function ChatWindow() {
         message={item.message}
         meName={globalUserName}
         isHighlighted={item.message.id === highlightedMessageId}
+        isDocChat={isDocChat}
       />
     )
-  }, [globalUserName, highlightedMessageId])
+  }, [globalUserName, highlightedMessageId, isDocChat])
 
   // Compute item key for stable rendering
   const computeItemKey = useCallback((index, item) => {
@@ -429,7 +527,25 @@ export default function ChatWindow() {
             </div>
           </div>
 
-          <div className="virtuoso-container" style={{ flex: 1, minHeight: 0, position: 'relative' }}>
+          <div
+            className={`virtuoso-container ${isDraggingDocs ? 'doc-drop-active' : ''}`}
+            style={{ flex: 1, minHeight: 0, position: 'relative' }}
+            onDragOver={isDocChat ? (e) => { e.preventDefault(); setIsDraggingDocs(true) } : undefined}
+            onDragLeave={isDocChat ? (e) => {
+              if (!e.currentTarget.contains(e.relatedTarget)) setIsDraggingDocs(false)
+            } : undefined}
+            onDrop={isDocChat ? handleDocDrop : undefined}
+          >
+            {/* Drag & drop overlay for Document Chats */}
+            {isDocChat && isDraggingDocs && (
+              <div className="doc-drop-overlay">
+                <svg width="48" height="48" viewBox="0 0 24 24" fill="none">
+                  <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M17 8l-5-5-5 5M12 3v12" stroke="#00a884" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+                <span>Drop PDF or image files here</span>
+              </div>
+            )}
+
             {/* Floating date badge */}
             {floatingDate && (
               <div className={`floating-date-badge ${showFloatingDate ? 'visible' : ''}`}>
@@ -440,7 +556,20 @@ export default function ChatWindow() {
             {groupedItems.length === 0 && messageSearchQuery ? (
               <div className="empty-messages">No messages found for "{messageSearchQuery}"</div>
             ) : groupedItems.length === 0 && !messageSearchQuery ? (
-              <div className="empty-messages">No messages available for this chat</div>
+              isDocChat ? (
+                <div className="empty-doc-chat">
+                  <svg width="56" height="56" viewBox="0 0 24 24" fill="none" style={{ opacity: 0.55 }}>
+                    <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z" stroke="#00a884" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                    <path d="M14 2v6h6M12 11v6M9 14h6" stroke="#00a884" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                  <div className="empty-doc-title">Document Chat</div>
+                  <div className="empty-doc-subtitle">
+                    Upload PDFs or images (JPG, PNG, WEBP, GIF, HEIC, SVG, BMP, etc.) using the bar below or drag and drop them here.
+                  </div>
+                </div>
+              ) : (
+                <div className="empty-messages">No messages available for this chat</div>
+              )
             ) : (
               <Virtuoso
                 ref={virtuosoRef}
@@ -461,6 +590,95 @@ export default function ChatWindow() {
               />
             )}
           </div>
+
+          {/* Document Chat Upload Bar (PDF & images only) */}
+          {isDocChat && (
+            <div className="doc-upload-bar">
+              {isUploadingDocs && docUploadProgress && (
+                <div className="doc-upload-progress-wrap">
+                  <div className="doc-upload-progress-text">
+                    <span>Uploading... {docUploadProgress.percent}%</span>
+                    <span>
+                      {formatFileSize(docUploadProgress.loaded)} / {formatFileSize(docUploadProgress.total)}
+                    </span>
+                  </div>
+                  <div className="doc-upload-progress-track">
+                    <div
+                      className="doc-upload-progress-fill"
+                      style={{ width: `${docUploadProgress.percent}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+              {(docUploadError || docUploadSuccess) && (
+                <div className={`doc-upload-feedback ${docUploadError ? 'error' : 'success'}`}>
+                  <span>{docUploadError || docUploadSuccess}</span>
+                  <button
+                    type="button"
+                    className="doc-feedback-close"
+                    onClick={() => { setDocUploadError(''); setDocUploadSuccess('') }}
+                    aria-label="Dismiss"
+                  >
+                    ✕
+                  </button>
+                </div>
+              )}
+              <div className="doc-upload-controls">
+                <input
+                  id="doc-chat-file-input"
+                  ref={docFileInputRef}
+                  type="file"
+                  accept={DOC_ACCEPT}
+                  multiple
+                  className="doc-file-input-hidden"
+                  disabled={isUploadingDocs}
+                  onChange={(e) => {
+                    const files = e.target.files
+                    handleDocumentFiles(files)
+                    e.target.value = ''
+                  }}
+                />
+                <input
+                  type="text"
+                  className="doc-caption-input"
+                  placeholder="Optional caption or note for uploaded files..."
+                  value={docCaption}
+                  onChange={(e) => setDocCaption(e.target.value)}
+                  disabled={isUploadingDocs}
+                />
+                <label
+                  htmlFor="doc-chat-file-input"
+                  className={`doc-upload-btn ${isUploadingDocs ? 'disabled' : ''}`}
+                  role="button"
+                  tabIndex={0}
+                  aria-disabled={isUploadingDocs}
+                  onKeyDown={(e) => {
+                    if (!isUploadingDocs && (e.key === 'Enter' || e.key === ' ')) {
+                      e.preventDefault()
+                      docFileInputRef.current?.click()
+                    }
+                  }}
+                >
+                  {isUploadingDocs ? (
+                    <>
+                      <span className="doc-btn-spinner"></span>
+                      {docUploadProgress ? `${docUploadProgress.percent}%` : 'Uploading...'}
+                    </>
+                  ) : (
+                    <>
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+                        <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M17 8l-5-5-5 5M12 3v12" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                      </svg>
+                      Upload PDF / Image
+                    </>
+                  )}
+                </label>
+              </div>
+              <div className="doc-upload-hint">
+                Allowed: PDF and all image formats (max {MAX_DOC_SIZE_MB} MB per file, up to 20 files at once — streamed to disk)
+              </div>
+            </div>
+          )}
         </>
       )}
       <style jsx>{`
@@ -534,6 +752,190 @@ export default function ChatWindow() {
         .virtuoso-container {
           display: flex;
           flex-direction: column;
+        }
+
+        /* Document chat empty state & dropzone */
+        .empty-doc-chat {
+          flex: 1;
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          justify-content: center;
+          text-align: center;
+          padding: 32px;
+          gap: 10px;
+          color: #8696a0;
+        }
+        .empty-doc-title {
+          font-size: 18px;
+          font-weight: 600;
+          color: #e9edef;
+        }
+        .empty-doc-subtitle {
+          font-size: 13.5px;
+          max-width: 380px;
+          line-height: 1.5;
+        }
+        .doc-drop-overlay {
+          position: absolute;
+          inset: 12px;
+          z-index: 25;
+          background: rgba(11, 20, 26, 0.9);
+          border: 2px dashed #00a884;
+          border-radius: 12px;
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          justify-content: center;
+          gap: 12px;
+          color: #e9edef;
+          font-size: 16px;
+          font-weight: 600;
+          pointer-events: none;
+        }
+
+        /* Document upload bar */
+        .doc-upload-bar {
+          background: #1f2c33;
+          border-top: 1px solid rgba(134, 150, 160, 0.15);
+          padding: 10px 14px;
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+          flex-shrink: 0;
+          position: relative;
+          z-index: 10;
+        }
+        .doc-file-input-hidden {
+          position: absolute;
+          width: 1px;
+          height: 1px;
+          padding: 0;
+          margin: -1px;
+          overflow: hidden;
+          clip: rect(0, 0, 0, 0);
+          white-space: nowrap;
+          border: 0;
+        }
+        .doc-upload-progress-wrap {
+          display: flex;
+          flex-direction: column;
+          gap: 4px;
+        }
+        .doc-upload-progress-text {
+          display: flex;
+          justify-content: space-between;
+          font-size: 12px;
+          color: #69f0ae;
+          font-weight: 500;
+        }
+        .doc-upload-progress-track {
+          width: 100%;
+          height: 6px;
+          background: #111b21;
+          border-radius: 999px;
+          overflow: hidden;
+        }
+        .doc-upload-progress-fill {
+          height: 100%;
+          background: linear-gradient(90deg, #00a884, #00e5b0);
+          border-radius: 999px;
+          transition: width 0.15s ease;
+        }
+        .doc-upload-controls {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+        }
+        .doc-caption-input {
+          flex: 1;
+          min-width: 0;
+          padding: 10px 12px;
+          background: #111b21;
+          border: 1px solid rgba(134, 150, 160, 0.2);
+          border-radius: 8px;
+          color: #e9edef;
+          font-size: 13.5px;
+          outline: none;
+          transition: border-color 0.2s ease;
+        }
+        .doc-caption-input:focus {
+          border-color: #00a884;
+        }
+        .doc-caption-input::placeholder {
+          color: #8696a0;
+        }
+        .doc-upload-btn {
+          display: inline-flex;
+          align-items: center;
+          gap: 8px;
+          padding: 10px 16px;
+          background: #00a884;
+          border: none;
+          border-radius: 8px;
+          color: #ffffff;
+          font-size: 13.5px;
+          font-weight: 600;
+          cursor: pointer;
+          white-space: nowrap;
+          user-select: none;
+          transition: background 0.2s ease;
+        }
+        .doc-upload-btn:hover:not(.disabled) {
+          background: #019c7d;
+        }
+        .doc-upload-btn.disabled {
+          opacity: 0.65;
+          cursor: not-allowed;
+          pointer-events: none;
+        }
+        .doc-btn-spinner {
+          width: 14px;
+          height: 14px;
+          border: 2px solid rgba(255, 255, 255, 0.3);
+          border-top: 2px solid #fff;
+          border-radius: 50%;
+          animation: spin 0.8s linear infinite;
+        }
+        .doc-upload-hint {
+          font-size: 11.5px;
+          color: #8696a0;
+        }
+        .doc-upload-feedback {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          padding: 7px 12px;
+          border-radius: 6px;
+          font-size: 12.5px;
+        }
+        .doc-upload-feedback.error {
+          background: rgba(231, 76, 60, 0.15);
+          border: 1px solid rgba(231, 76, 60, 0.4);
+          color: #ff8a80;
+        }
+        .doc-upload-feedback.success {
+          background: rgba(0, 168, 132, 0.15);
+          border: 1px solid rgba(0, 168, 132, 0.4);
+          color: #69f0ae;
+        }
+        .doc-feedback-close {
+          background: none;
+          border: none;
+          color: inherit;
+          cursor: pointer;
+          padding: 0 4px;
+          font-size: 13px;
+        }
+        @media (max-width: 600px) {
+          .doc-upload-controls {
+            flex-direction: column;
+            align-items: stretch;
+          }
+          .doc-upload-btn {
+            justify-content: center;
+          }
         }
 
         /* WhatsApp wallpaper pattern */
@@ -748,12 +1150,25 @@ export default function ChatWindow() {
 
 function ClickableImage({ src, alt }) {
   const { openMedia, activeChatId } = useChat()
+  const [failed, setFailed] = useState(false)
+
+  if (failed) {
+    return (
+      <div style={{ padding: '12px 14px', background: '#111b21', borderRadius: 8, border: '1px solid rgba(134,150,160,0.2)', display: 'flex', flexDirection: 'column', gap: 6, maxWidth: 260 }}>
+        <span style={{ color: '#e9edef', fontSize: 13, fontWeight: 500, wordBreak: 'break-word' }}>{alt || 'Image file'}</span>
+        <span style={{ color: '#8696a0', fontSize: 11.5 }}>Browser cannot preview this format inline.</span>
+        <a href={src} download={alt || 'image'} style={{ color: '#53bdeb', fontSize: 12.5, textDecoration: 'underline' }}>Download image</a>
+      </div>
+    )
+  }
+
   return (
     <img
       src={src}
       alt={alt}
       loading="lazy"
       onClick={() => openMedia(activeChatId, src)}
+      onError={() => setFailed(true)}
       style={{ cursor: 'zoom-in', minHeight: '120px', maxHeight: '360px', objectFit: 'cover' }}
     />
   )
@@ -784,10 +1199,11 @@ function ClickablePdf({ src, name }) {
   )
 }
 
-/* ── Lazy PDF thumbnail: only renders when visible ── */
+/* ── Lazy PDF thumbnail: streams page 1 via byte-range requests ── */
 function LazyPdfThumbnail({ src, name, onClick }) {
   const [isVisible, setIsVisible] = useState(false)
   const [thumb, setThumb] = useState(null)
+  const [failed, setFailed] = useState(false)
   const containerRef = useRef(null)
 
   // Observe visibility
@@ -802,52 +1218,75 @@ function LazyPdfThumbnail({ src, name, onClick }) {
           observer.disconnect()
         }
       },
-      { rootMargin: '200px' }
+      { rootMargin: '250px' }
     )
     observer.observe(el)
     return () => observer.disconnect()
   }, [])
 
-  // Render thumbnail only when visible
+  // Render thumbnail only when visible (byte-range streaming for huge PDFs)
   useEffect(() => {
     if (!isVisible) return
     let cancelled = false
+    let loadingTask = null
+
     async function renderThumb() {
       try {
-        const loadingTask = getDocument(src)
+        loadingTask = getDocument({
+          url: src,
+          disableAutoFetch: true,
+          disableStream: false,
+          rangeChunkSize: 65536
+        })
         const pdf = await loadingTask.promise
+        if (cancelled) return
         const page = await pdf.getPage(1)
         const viewport = page.getViewport({ scale: 1 })
-        const targetWidth = 160
+        const targetWidth = 220
         const scale = targetWidth / viewport.width
-        const scaled = page.getViewport({ scale: scale })
+        const scaled = page.getViewport({ scale })
         const canvas = document.createElement('canvas')
         const ctx = canvas.getContext('2d')
         canvas.width = Math.floor(scaled.width)
         canvas.height = Math.floor(scaled.height)
         await page.render({ canvasContext: ctx, viewport: scaled }).promise
-        if (!cancelled) setThumb(canvas.toDataURL('image/png'))
+        if (!cancelled) {
+          setThumb(canvas.toDataURL('image/png'))
+          setFailed(false)
+        }
       } catch {
-        if (!cancelled) setThumb(null)
+        if (!cancelled) {
+          setThumb(null)
+          setFailed(true)
+        }
       }
     }
     renderThumb()
-    return () => { cancelled = true }
+    return () => {
+      cancelled = true
+      if (loadingTask) loadingTask.destroy().catch(() => {})
+    }
   }, [src, isVisible])
 
   return (
-    <div ref={containerRef} onClick={onClick} style={{ cursor: 'zoom-in', display: 'inline-flex', flexDirection: 'column', gap: 6 }}>
-      <div style={{ position: 'relative', width: 160, borderRadius: 6, overflow: 'hidden', background: '#1f2c33', border: '1px solid #0e171c' }}>
+    <div ref={containerRef} onClick={onClick} style={{ cursor: 'zoom-in', display: 'inline-flex', flexDirection: 'column', gap: 6, width: 220 }}>
+      <div style={{ position: 'relative', width: 220, borderRadius: 8, overflow: 'hidden', background: '#111b21', border: '1px solid rgba(134,150,160,0.2)' }}>
         {thumb ? (
           <img src={thumb} alt={name || 'PDF'} style={{ display: 'block', width: '100%' }} />
         ) : (
-          <div style={{ height: 200, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#8696a0' }}>
-            {isVisible ? 'Loading PDF…' : '📄 PDF'}
+          <div style={{ height: 180, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, color: '#8696a0', padding: 12, textAlign: 'center' }}>
+            <svg width="38" height="38" viewBox="0 0 24 24" fill="none">
+              <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z" stroke="#ef4444" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M14 2v6h6M9 15h6M9 12h4" stroke="#ef4444" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            <span style={{ fontSize: 12.5, color: failed ? '#e9edef' : '#8696a0' }}>
+              {failed ? 'Click to open PDF' : isVisible ? 'Loading preview…' : 'PDF Document'}
+            </span>
           </div>
         )}
-        <div style={{ position: 'absolute', top: 6, left: 6, background: '#000000a0', color: '#fff', fontSize: 10, padding: '2px 6px', borderRadius: 4 }}>PDF</div>
+        <div style={{ position: 'absolute', top: 8, left: 8, background: 'rgba(220, 38, 38, 0.92)', color: '#fff', fontSize: 10, fontWeight: 700, letterSpacing: '0.4px', padding: '2px 7px', borderRadius: 4 }}>PDF</div>
       </div>
-      <span style={{ color: '#53bdeb', textDecoration: 'underline', maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{name || 'document.pdf'}</span>
+      <span style={{ color: '#53bdeb', fontSize: 12.5, textDecoration: 'underline', maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{name || 'document.pdf'}</span>
     </div>
   )
 }
