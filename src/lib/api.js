@@ -373,3 +373,26 @@ export function apiUploadDocuments(chatId, files, caption, token, onProgress) {
     xhr.send(form)
   })
 }
+
+export async function apiSendDocumentTextMessage(chatId, content, token) {
+  if (!chatId) throw new Error('chat id required')
+  const trimmed = (content || '').toString().trim()
+  if (!trimmed) throw new Error('Message text cannot be empty')
+
+  const res = await fetch(`${getApiBase()}/chats/${chatId}/messages`, {
+    method: 'POST',
+    headers: {
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({ content: trimmed })
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    const message = data?.error || 'Failed to send message'
+    const err = new Error(message)
+    err.status = res.status
+    throw err
+  }
+  return data
+}

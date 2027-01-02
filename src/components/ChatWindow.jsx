@@ -165,7 +165,7 @@ const ChatItemContent = forwardRef(function ChatItemContent(props, ref) {
 
 /* ── Main Chat Window ── */
 export default function ChatWindow() {
-  const { chats, activeChatId, globalUserName, messagesByChatId, isLoadingMessages, openDeleteByDateModal, uploadDocumentsToChat } = useChat()
+  const { chats, activeChatId, globalUserName, messagesByChatId, isLoadingMessages, openDeleteByDateModal, uploadDocumentsToChat, sendMessageToDocChat } = useChat()
   const activeChat = chats.find((c) => c.id === activeChatId)
   const isDocChat = activeChat?.chatType === 'document'
   const [messageSearchQuery, setMessageSearchQuery] = useState('')
@@ -176,11 +176,13 @@ export default function ChatWindow() {
   const [highlightedMessageId, setHighlightedMessageId] = useState(null)
   const [docCaption, setDocCaption] = useState('')
   const [isUploadingDocs, setIsUploadingDocs] = useState(false)
+  const [isSendingDocText, setIsSendingDocText] = useState(false)
   const [docUploadProgress, setDocUploadProgress] = useState(null) // { loaded, total, percent }
   const [docUploadError, setDocUploadError] = useState('')
   const [docUploadSuccess, setDocUploadSuccess] = useState('')
   const [isDraggingDocs, setIsDraggingDocs] = useState(false)
   const docFileInputRef = useRef(null)
+  const docTextareaRef = useRef(null)
   const virtuosoRef = useRef(null)
   const floatingDateTimeoutRef = useRef(null)
 
@@ -334,11 +336,44 @@ export default function ChatWindow() {
     setIsSearchOpen(false)
     setHighlightedMessageId(null)
     setDocCaption('')
+    setIsSendingDocText(false)
     setDocUploadProgress(null)
     setDocUploadError('')
     setDocUploadSuccess('')
     setIsDraggingDocs(false)
+    if (docTextareaRef.current) docTextareaRef.current.style.height = 'auto'
   }, [activeChatId])
+
+  const handleSendDocText = useCallback(async () => {
+    if (!activeChatId || !isDocChat) return
+    const text = docCaption.trim()
+    if (!text || isSendingDocText || isUploadingDocs) return
+
+    setDocUploadError('')
+    setDocUploadSuccess('')
+    setIsSendingDocText(true)
+    try {
+      await sendMessageToDocChat(activeChatId, text)
+      setDocCaption('')
+      if (docTextareaRef.current) docTextareaRef.current.style.height = 'auto'
+      setTimeout(() => {
+        if (virtuosoRef.current) {
+          virtuosoRef.current.scrollToIndex({ index: 'LAST', align: 'end', behavior: 'smooth' })
+        }
+      }, 100)
+    } catch (err) {
+      if (err?.status === 401) {
+        alert('Session expired. Please log in again.')
+        localStorage.removeItem('auth_token')
+        localStorage.removeItem('auth_user')
+        window.location.reload()
+        return
+      }
+      setDocUploadError(err.message || 'Failed to send message')
+    } finally {
+      setIsSendingDocText(false)
+    }
+  }, [activeChatId, isDocChat, docCaption, isSendingDocText, isUploadingDocs, sendMessageToDocChat])
 
   const handleDocumentFiles = useCallback(async (fileList) => {
     if (!activeChatId || !isDocChat) return
@@ -564,7 +599,7 @@ export default function ChatWindow() {
                   </svg>
                   <div className="empty-doc-title">Document Chat</div>
                   <div className="empty-doc-subtitle">
-                    Upload PDFs or images (JPG, PNG, WEBP, GIF, HEIC, SVG, BMP, etc.) using the bar below or drag and drop them here.
+                    Type a message below or attach PDFs &amp; images (JPG, PNG, WEBP, GIF, HEIC, SVG, BMP, etc.) — you can also drag and drop files here.
                   </div>
                 </div>
               ) : (
@@ -591,7 +626,7 @@ export default function ChatWindow() {
             )}
           </div>
 
-          {/* Document Chat Upload Bar (PDF & images only) */}
+          {/* Document Chat Composer Bar (Text + PDF & Images) */}
           {isDocChat && (
             <div className="doc-upload-bar">
               {isUploadingDocs && docUploadProgress && (
@@ -631,51 +666,74 @@ export default function ChatWindow() {
                   accept={DOC_ACCEPT}
                   multiple
                   className="doc-file-input-hidden"
-                  disabled={isUploadingDocs}
+                  disabled={isUploadingDocs || isSendingDocText}
                   onChange={(e) => {
                     const files = e.target.files
                     handleDocumentFiles(files)
                     e.target.value = ''
                   }}
                 />
-                <input
-                  type="text"
-                  className="doc-caption-input"
-                  placeholder="Optional caption or note for uploaded files..."
-                  value={docCaption}
-                  onChange={(e) => setDocCaption(e.target.value)}
-                  disabled={isUploadingDocs}
-                />
                 <label
                   htmlFor="doc-chat-file-input"
-                  className={`doc-upload-btn ${isUploadingDocs ? 'disabled' : ''}`}
+                  className={`doc-attach-btn ${(isUploadingDocs || isSendingDocText) ? 'disabled' : ''}`}
                   role="button"
                   tabIndex={0}
-                  aria-disabled={isUploadingDocs}
+                  title="Attach PDF or image"
+                  aria-label="Attach PDF or image"
+                  aria-disabled={isUploadingDocs || isSendingDocText}
                   onKeyDown={(e) => {
-                    if (!isUploadingDocs && (e.key === 'Enter' || e.key === ' ')) {
+                    if (!isUploadingDocs && !isSendingDocText && (e.key === 'Enter' || e.key === ' ')) {
                       e.preventDefault()
                       docFileInputRef.current?.click()
                     }
                   }}
                 >
                   {isUploadingDocs ? (
-                    <>
-                      <span className="doc-btn-spinner"></span>
-                      {docUploadProgress ? `${docUploadProgress.percent}%` : 'Uploading...'}
-                    </>
+                    <span className="doc-btn-spinner"></span>
                   ) : (
-                    <>
-                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
-                        <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M17 8l-5-5-5 5M12 3v12" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-                      </svg>
-                      Upload PDF / Image
-                    </>
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+                      <path d="M21.44 11.05l-9.19 9.19a6 6 0 01-8.49-8.49l9.19-9.19a4 4 0 015.66 5.66l-9.2 9.19a2 2 0 01-2.83-2.83l8.49-8.48" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
                   )}
                 </label>
+                <textarea
+                  ref={docTextareaRef}
+                  rows={1}
+                  className="doc-caption-input"
+                  placeholder="Type a message (or attach PDF / image)..."
+                  value={docCaption}
+                  onChange={(e) => {
+                    setDocCaption(e.target.value)
+                    e.target.style.height = 'auto'
+                    e.target.style.height = `${Math.min(e.target.scrollHeight, 120)}px`
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault()
+                      handleSendDocText()
+                    }
+                  }}
+                  disabled={isUploadingDocs || isSendingDocText}
+                />
+                <button
+                  type="button"
+                  className="doc-send-btn"
+                  onClick={handleSendDocText}
+                  disabled={!docCaption.trim() || isUploadingDocs || isSendingDocText}
+                  aria-label="Send message"
+                  title="Send message"
+                >
+                  {isSendingDocText ? (
+                    <span className="doc-btn-spinner"></span>
+                  ) : (
+                    <svg width="19" height="19" viewBox="0 0 24 24" fill="none">
+                      <path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  )}
+                </button>
               </div>
               <div className="doc-upload-hint">
-                Allowed: PDF and all image formats (max {MAX_DOC_SIZE_MB} MB per file, up to 20 files at once — streamed to disk)
+                Press Enter to send text • Shift+Enter for new line • Paperclip or drag &amp; drop for PDF/images (max {MAX_DOC_SIZE_MB} MB)
               </div>
             </div>
           )}
@@ -844,19 +902,50 @@ export default function ChatWindow() {
         }
         .doc-upload-controls {
           display: flex;
+          align-items: flex-end;
+          gap: 8px;
+        }
+        .doc-attach-btn {
+          width: 42px;
+          height: 42px;
+          border-radius: 10px;
+          background: #111b21;
+          border: 1px solid rgba(134, 150, 160, 0.25);
+          color: #cfd8dc;
+          display: inline-flex;
           align-items: center;
-          gap: 10px;
+          justify-content: center;
+          cursor: pointer;
+          flex-shrink: 0;
+          user-select: none;
+          transition: all 0.15s ease;
+        }
+        .doc-attach-btn:hover:not(.disabled) {
+          background: #2a3942;
+          border-color: #00a884;
+          color: #00d4aa;
+        }
+        .doc-attach-btn.disabled {
+          opacity: 0.55;
+          cursor: not-allowed;
+          pointer-events: none;
         }
         .doc-caption-input {
           flex: 1;
           min-width: 0;
-          padding: 10px 12px;
+          min-height: 42px;
+          max-height: 120px;
+          padding: 10px 14px;
           background: #111b21;
           border: 1px solid rgba(134, 150, 160, 0.2);
-          border-radius: 8px;
+          border-radius: 10px;
           color: #e9edef;
-          font-size: 13.5px;
+          font-size: 14px;
+          font-family: inherit;
+          line-height: 1.4;
+          resize: none;
           outline: none;
+          overflow-y: auto;
           transition: border-color 0.2s ease;
         }
         .doc-caption-input:focus {
@@ -865,29 +954,31 @@ export default function ChatWindow() {
         .doc-caption-input::placeholder {
           color: #8696a0;
         }
-        .doc-upload-btn {
-          display: inline-flex;
-          align-items: center;
-          gap: 8px;
-          padding: 10px 16px;
+        .doc-send-btn {
+          width: 42px;
+          height: 42px;
+          padding: 0;
+          border-radius: 10px;
           background: #00a884;
           border: none;
-          border-radius: 8px;
           color: #ffffff;
-          font-size: 13.5px;
-          font-weight: 600;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
           cursor: pointer;
-          white-space: nowrap;
-          user-select: none;
-          transition: background 0.2s ease;
+          flex-shrink: 0;
+          transition: background 0.15s ease, transform 0.1s ease;
         }
-        .doc-upload-btn:hover:not(.disabled) {
+        .doc-send-btn:hover:not(:disabled) {
           background: #019c7d;
         }
-        .doc-upload-btn.disabled {
-          opacity: 0.65;
+        .doc-send-btn:active:not(:disabled) {
+          transform: scale(0.95);
+        }
+        .doc-send-btn:disabled {
+          background: #2a3942;
+          color: #667781;
           cursor: not-allowed;
-          pointer-events: none;
         }
         .doc-btn-spinner {
           width: 14px;
@@ -929,12 +1020,11 @@ export default function ChatWindow() {
           font-size: 13px;
         }
         @media (max-width: 600px) {
-          .doc-upload-controls {
-            flex-direction: column;
-            align-items: stretch;
+          .doc-upload-bar {
+            padding: 8px 10px;
           }
-          .doc-upload-btn {
-            justify-content: center;
+          .doc-upload-hint {
+            display: none;
           }
         }
 

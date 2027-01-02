@@ -867,7 +867,7 @@ export default function Topbar() {
               </div>
               <h2 id="doc-modal-title" className="doc-modal-title">Create Document Chat</h2>
               <p className="doc-modal-subtitle">
-                A dedicated space for storing PDFs and images — regular chat messages and other file types are blocked.
+                A dedicated chat for sending text notes, PDFs, and images — no ZIP import or other file types.
               </p>
             </div>
 
@@ -897,6 +897,7 @@ export default function Topbar() {
               <div className="doc-modal-formats">
                 <span className="doc-format-label">Allowed formats:</span>
                 <div className="doc-format-chips">
+                  <span className="doc-chip">TEXT</span>
                   <span className="doc-chip pdf">PDF</span>
                   <span className="doc-chip">JPG</span>
                   <span className="doc-chip">PNG</span>

@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useMemo, useState, useEffect } from 'react'
 import JSZip from 'jszip'
 import { parseWhatsAppText, inferMediaType } from '../lib/whatsappParser'
-import { apiGetChats, apiGetMessages, getApiBase, apiDeleteAllChats, apiDeleteSelectedChats, apiDeleteChat, apiMergeChats, apiRenameChat, apiDeleteMessagesByDate, apiDeleteMessage, apiCreateDocumentChat, apiUploadDocuments } from '../lib/api'
+import { apiGetChats, apiGetMessages, getApiBase, apiDeleteAllChats, apiDeleteSelectedChats, apiDeleteChat, apiMergeChats, apiRenameChat, apiDeleteMessagesByDate, apiDeleteMessage, apiCreateDocumentChat, apiUploadDocuments, apiSendDocumentTextMessage } from '../lib/api'
 
 const IMAGE_EXTENSIONS = new Set([
   'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg',
@@ -717,6 +717,28 @@ export function ChatProvider({ children }) {
     return newMsgs
   }, [])
 
+  // Send a plain text message inside a document chat
+  const sendMessageToDocChat = useCallback(async (chatId, content) => {
+    const token = localStorage.getItem('auth_token')
+    if (!token) throw new Error('Please log in to send messages')
+
+    const res = await apiSendDocumentTextMessage(chatId, content, token)
+    if (res?.item) {
+      const msg = transformApiMessage(res.item)
+      setMessagesByChatId(prev => ({
+        ...prev,
+        [chatId]: [...(prev[chatId] || []), msg]
+      }))
+      setChats(prev => prev.map(c => (
+        c.id === chatId.toString()
+          ? { ...c, messageCount: (c.messageCount || 0) + 1 }
+          : c
+      )))
+      return msg
+    }
+    return null
+  }, [])
+
   const value = useMemo(() => ({
     chats,
     setChats,
@@ -755,7 +777,8 @@ export function ChatProvider({ children }) {
     closeDeleteByDateModal,
     createDocumentChat,
     uploadDocumentsToChat,
-  }), [chats, activeChatId, setActiveChatIdWithMessages, importFromZip, isSidebarOpen, toggleSidebar, closeSidebar, globalUserName, setGlobalName, myNameByChatId, setMyName, viewer, openMedia, closeMedia, stepMedia, importStats, deleteChat, deleteMultipleChats, clearAllChats, fetchChatsFromAPI, isLoadingChats, fetchMessagesForChat, isLoadingMessages, messagesByChatId, loadMoreMessages, goBack, logout, mergeChats, renameChat, deleteMessagesByDate, deleteMessage, showDeleteByDateModal, openDeleteByDateModal, closeDeleteByDateModal, createDocumentChat, uploadDocumentsToChat])
+    sendMessageToDocChat,
+  }), [chats, activeChatId, setActiveChatIdWithMessages, importFromZip, isSidebarOpen, toggleSidebar, closeSidebar, globalUserName, setGlobalName, myNameByChatId, setMyName, viewer, openMedia, closeMedia, stepMedia, importStats, deleteChat, deleteMultipleChats, clearAllChats, fetchChatsFromAPI, isLoadingChats, fetchMessagesForChat, isLoadingMessages, messagesByChatId, loadMoreMessages, goBack, logout, mergeChats, renameChat, deleteMessagesByDate, deleteMessage, showDeleteByDateModal, openDeleteByDateModal, closeDeleteByDateModal, createDocumentChat, uploadDocumentsToChat, sendMessageToDocChat])
 
   return <ChatContext.Provider value={value}>{children}</ChatContext.Provider>
 }

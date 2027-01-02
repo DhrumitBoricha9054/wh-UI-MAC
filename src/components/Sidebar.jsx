@@ -163,7 +163,7 @@ export default function Sidebar() {
   const getChatSubtitle = useCallback((chat) => {
     const count = chat.messageCount || chat.messages?.length || 0
     if (chat.chatType === 'document') {
-      return `PDF & Images • ${count} file${count !== 1 ? 's' : ''}`
+      return `Text, PDF & Images • ${count} item${count !== 1 ? 's' : ''}`
     }
     if (chat.participants && globalUserName) {
       const others = chat.participants.filter(
@@ -380,7 +380,7 @@ export default function Sidebar() {
                         {isDocChat && <span className="doc-chat-badge">DOCS</span>}
                       </span>
                       <span className="chat-item-meta">
-                        {(chat.messageCount || chat.messages?.length || 0)} {isDocChat ? 'files' : 'msgs'}
+                        {(chat.messageCount || chat.messages?.length || 0)} {isDocChat ? 'items' : 'msgs'}
                       </span>
                     </div>
                     <div className="chat-item-preview">
